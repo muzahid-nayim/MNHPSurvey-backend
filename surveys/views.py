@@ -4,6 +4,7 @@ from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from .utils.ip_utils import get_client_ip
 from rest_framework import generics, status, viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -37,6 +38,17 @@ from .serializers import (
 User = get_user_model()
 
 
+def ensure_survey_structure_editable(survey):
+	if survey.status == "closed":
+		raise ValidationError(
+			"This survey is closed. Reopen it before changing questions or options."
+		)
+
+	if survey.responses.filter(is_complete=True).exists():
+		raise ValidationError(
+			"Questions and options cannot be changed after responses have been submitted."
+		)
+
 # ============================================
 # VIEW 1: Survey List & Create
 # ============================================
@@ -57,9 +69,7 @@ class SurveyListCreateView(generics.ListCreateAPIView):
 		return SurveyCreateSerializer
 
 	def get_queryset(self):
-		return Survey.objects.filter(owner=self.request.user).order_by(
-			"-created_at"
-		)
+		return Survey.objects.filter(owner=self.request.user).order_by("-created_at")
 
 	def perform_create(self, serializer):
 		serializer.save(owner=self.request.user)
@@ -90,18 +100,16 @@ class SurveyDetailView(generics.RetrieveUpdateDestroyAPIView):
 # VIEW 3: Question Create
 # ============================================
 class QuestionCreateView(generics.CreateAPIView):
-	"""
-	POST: Add question to survey
-
-	Endpoint: /api/surveys/<survey_id>/questions/
-	"""
-
 	permission_classes = [IsAuthenticated]
 	serializer_class = QuestionCreateSerializer
 
 	def perform_create(self, serializer):
-		survey_id = self.kwargs.get("survey_id")
-		survey = get_object_or_404(Survey, id=survey_id, owner=self.request.user)
+		survey = get_object_or_404(
+			Survey,
+			id=self.kwargs.get("survey_id"),
+			owner=self.request.user,
+		)
+		ensure_survey_structure_editable(survey)
 		serializer.save(survey=survey)
 
 
@@ -129,46 +137,44 @@ class QuestionListView(generics.ListAPIView):
 # VIEW 5: Question Detail
 # ============================================
 class QuestionDetailView(generics.RetrieveUpdateDestroyAPIView):
-	"""
-	GET: Retrieve question
-	PUT: Update question (full)
-	PATCH: Partial update
-	DELETE: Delete question
-
-	Endpoint: /api/surveys/<survey_id>/questions/<question_id>/
-	"""
-
 	permission_classes = [IsAuthenticated]
 	serializer_class = QuestionSerializer
 	lookup_field = "id"
 
 	def get_queryset(self):
-		survey_id = self.kwargs.get("survey_id")
 		return Question.objects.filter(
-			survey__id=survey_id, survey__owner=self.request.user
+			survey__id=self.kwargs.get("survey_id"),
+			survey__owner=self.request.user,
 		)
+
+	def perform_update(self, serializer):
+		ensure_survey_structure_editable(serializer.instance.survey)
+		serializer.save()
+
+	def perform_destroy(self, instance):
+		ensure_survey_structure_editable(instance.survey)
+		instance.delete()
 
 
 # ============================================
 # VIEW 6: Question Option Create
 # ============================================
 class QuestionOptionCreateView(generics.CreateAPIView):
-	"""
-	POST: Add option to question
-
-	Endpoint: /api/surveys/<survey_id>/questions/<question_id>/options/
-	"""
-
 	permission_classes = [IsAuthenticated]
 	serializer_class = QuestionOptionSerializer
 
 	def perform_create(self, serializer):
-		survey_id = self.kwargs.get("survey_id")
-		question_id = self.kwargs.get("question_id")
+		survey = get_object_or_404(
+			Survey,
+			id=self.kwargs.get("survey_id"),
+			owner=self.request.user,
+		)
+		ensure_survey_structure_editable(survey)
 
-		survey = get_object_or_404(Survey, id=survey_id, owner=self.request.user)
 		question = get_object_or_404(
-			Question, id=question_id, survey=survey
+			Question,
+			id=self.kwargs.get("question_id"),
+			survey=survey,
 		)
 
 		serializer.save(question=question)
@@ -178,22 +184,24 @@ class QuestionOptionCreateView(generics.CreateAPIView):
 # VIEW 7: Question Option Detail
 # ============================================
 class QuestionOptionDetailView(generics.RetrieveUpdateDestroyAPIView):
-	"""
-	GET: Retrieve option
-	PUT: Update option (full)
-	PATCH: Partial update
-	DELETE: Delete option
-
-	Endpoint: /api/surveys/<survey_id>/questions/<question_id>/options/<option_id>/
-	"""
-
 	permission_classes = [IsAuthenticated]
 	serializer_class = QuestionOptionSerializer
 	lookup_field = "id"
 
 	def get_queryset(self):
-		question_id = self.kwargs.get("question_id")
-		return QuestionOption.objects.filter(question__id=question_id)
+		return QuestionOption.objects.filter(
+			question__id=self.kwargs.get("question_id"),
+			question__survey__owner=self.request.user,
+			question__survey__id=self.kwargs.get("survey_id"),
+		)
+
+	def perform_update(self, serializer):
+		ensure_survey_structure_editable(serializer.instance.question.survey)
+		serializer.save()
+
+	def perform_destroy(self, instance):
+		ensure_survey_structure_editable(instance.question.survey)
+		instance.delete()
 
 
 # ============================================
@@ -255,9 +263,9 @@ class SurveyAllowedEmailsView(APIView):
 		survey = get_object_or_404(Survey, id=survey_id, owner=request.user)
 
 		# Get related allowed emails
-		survey_emails = SurveyAllowedEmail.objects.filter(
-			survey=survey
-		).select_related("allowed_email")
+		survey_emails = SurveyAllowedEmail.objects.filter(survey=survey).select_related(
+			"allowed_email"
+		)
 
 		data = [
 			{
@@ -278,15 +286,13 @@ class SurveyAllowedEmailsView(APIView):
 
 		# Get allowed emails owned by user
 		allowed_emails = AllowedEmail.objects.filter(
-			id__in=allowed_email_ids,
-			owner=request.user
+			id__in=allowed_email_ids, owner=request.user
 		)
 
 		# Create relations
 		for allowed_email in allowed_emails:
 			SurveyAllowedEmail.objects.get_or_create(
-				survey=survey,
-				allowed_email=allowed_email
+				survey=survey, allowed_email=allowed_email
 			)
 
 		return Response(
@@ -306,8 +312,7 @@ class SurveyAllowedEmailsView(APIView):
 
 		# Delete relation
 		SurveyAllowedEmail.objects.filter(
-			survey=survey,
-			allowed_email__id=allowed_email_id
+			survey=survey, allowed_email__id=allowed_email_id
 		).delete()
 
 		return Response({"message": "Email removed from survey"})
@@ -353,6 +358,7 @@ class SurveyStatusUpdateView(APIView):
 			}
 		)
 
+
 # ============================================
 # VIEW 10: Get Survey for Taking (Public Access)
 # ============================================
@@ -368,8 +374,6 @@ class TakeSurveyView(APIView):
 
 	permission_classes = [AllowAny]
 
-
-
 	def get(self, request, survey_id):
 		"""
 		Get survey for taking
@@ -380,11 +384,10 @@ class TakeSurveyView(APIView):
 		3. Check access permissions
 		4. Return survey with questions
 		"""
-		
 
 		# Step 1: Get survey
 		survey = get_object_or_404(Survey, id=survey_id)
-		ip  = get_client_ip(request)
+		ip = get_client_ip(request)
 		# Step 2: Check status
 		if survey.status != "active":
 			return Response(
@@ -395,9 +398,13 @@ class TakeSurveyView(APIView):
 		# Step 3: Check access based on access_type
 		if survey.access_type == "public_anonymous":
 			# Anyone can access
-			if SurveyResponse.objects.filter(survey=survey, ip_address=ip, is_complete=True).exists():
-				return Response({"error": "You have already responded this public survey."}, status=status.HTTP_400_BAD_REQUEST)
-		
+			if SurveyResponse.objects.filter(
+				survey=survey, ip_address=ip, is_complete=True
+			).exists():
+				return Response(
+					{"error": "You have already responded this public survey."},
+					status=status.HTTP_400_BAD_REQUEST,
+				)
 
 		elif survey.access_type == "public_authenticated":
 			if not request.user.is_authenticated:
@@ -405,13 +412,13 @@ class TakeSurveyView(APIView):
 					{"error": "You must be logged in to access this survey."},
 					status=status.HTTP_401_UNAUTHORIZED,
 				)
-			# Duplicate guard
-			if not survey.allow_multiple_responses:
-				if SurveyResponse.objects.filter(survey=survey, respondent=request.user, is_complete=True).exists():
-					return Response(
-						{"error": "You have already responded to this survey."},
-						status=status.HTTP_400_BAD_REQUEST
-					)
+			if SurveyResponse.objects.filter(
+				survey=survey, respondent=request.user, is_complete=True
+			).exists():
+				return Response(
+					{"error": "You have already responded to this survey."},
+					status=status.HTTP_400_BAD_REQUEST,
+				)
 
 		elif survey.access_type == "private_invited":
 			if not request.user.is_authenticated:
@@ -428,17 +435,17 @@ class TakeSurveyView(APIView):
 					status=status.HTTP_403_FORBIDDEN,
 				)
 			# Duplicate guard
-			if not survey.allow_multiple_responses:
-				if SurveyResponse.objects.filter(survey=survey, respondent=request.user, is_complete=True).exists():
-					return Response(
-						{"error": "You have already responded to this survey."},
-						status=status.HTTP_400_BAD_REQUEST
-					)
+			if SurveyResponse.objects.filter(
+				survey=survey, respondent=request.user, is_complete=True
+			).exists():
+				return Response(
+					{"error": "You have already responded to this survey."},
+					status=status.HTTP_400_BAD_REQUEST,
+				)
 
 		# Step 4: Return survey
 		serializer = SurveyDetailSerializer(survey)
 		return Response(serializer.data)
-
 
 
 class SubmitSurveyResponseView(APIView):
@@ -446,6 +453,7 @@ class SubmitSurveyResponseView(APIView):
 	POST /api/surveys/<survey_id>/submit/
 	Body: { "answers": [ { "question_id": "uuid", "selected_options": ["uuid"] } ] }
 	"""
+
 	permission_classes = [AllowAny]
 
 	@transaction.atomic
@@ -457,29 +465,46 @@ class SubmitSurveyResponseView(APIView):
 
 		# ── Duplicate response guard ──
 		if survey.access_type == "public_anonymous":
-			if SurveyResponse.objects.filter(survey=survey, ip_address=ip, is_complete=True).exists():
+			if SurveyResponse.objects.filter(
+				survey=survey, ip_address=ip, is_complete=True
+			).exists():
 				return Response(
 					{"error": "You have already responded to this survey."},
-					status=status.HTTP_400_BAD_REQUEST
+					status=status.HTTP_400_BAD_REQUEST,
 				)
 		else:
-			if user and not survey.allow_multiple_responses:
-				if SurveyResponse.objects.filter(survey=survey, respondent=user, is_complete=True).exists():
-					return Response(
-						{"error": "You have already responded to this survey."},
-						status=status.HTTP_400_BAD_REQUEST
-					)
+			if (
+				user
+				and SurveyResponse.objects.filter(
+					survey=survey, respondent=user, is_complete=True
+				).exists()
+			):
+				return Response(
+					{"error": "You have already responded to this survey."},
+					status=status.HTTP_400_BAD_REQUEST,
+				)
 
 		# ── Access check ──
 		email = None
 		if survey.access_type == "public_authenticated" and not user:
-			return Response({"error": "You must be logged in to access this survey."}, status=status.HTTP_401_UNAUTHORIZED)
+			return Response(
+				{"error": "You must be logged in to access this survey."},
+				status=status.HTTP_401_UNAUTHORIZED,
+			)
 
 		if survey.access_type == "private_invited":
 			if not user:
-				return Response({"error": "You must be logged in to access this survey."}, status=status.HTTP_401_UNAUTHORIZED)
-			if not AllowedEmail.objects.filter(surveyallowedemail__survey=survey, email=user.email).exists():
-				return Response({"error": "You are not invited to access this survey."}, status=status.HTTP_403_FORBIDDEN)
+				return Response(
+					{"error": "You must be logged in to access this survey."},
+					status=status.HTTP_401_UNAUTHORIZED,
+				)
+			if not AllowedEmail.objects.filter(
+				surveyallowedemail__survey=survey, email=user.email
+			).exists():
+				return Response(
+					{"error": "You are not invited to access this survey."},
+					status=status.HTTP_403_FORBIDDEN,
+				)
 			email = user.email
 
 		# ── Create response ──
@@ -508,9 +533,16 @@ class SubmitSurveyResponseView(APIView):
 		)
 
 	def _save_answer(self, response_obj, ans):
-		question = get_object_or_404(Question, id=ans["question_id"], survey=response_obj.survey)
-		if question.question_type == "single_choice" and len(ans["selected_options"]) > 1:
-			raise serializers.ValidationError("Only one option allowed for this question")
+		question = get_object_or_404(
+			Question, id=ans["question_id"], survey=response_obj.survey
+		)
+		if (
+			question.question_type == "single_choice"
+			and len(ans["selected_options"]) > 1
+		):
+			raise serializers.ValidationError(
+				"Only one option allowed for this question"
+			)
 
 		answer = Answer.objects.create(response=response_obj, question=question)
 		for opt_id in ans["selected_options"]:
@@ -560,9 +592,7 @@ class SurveyResponseListView(APIView):
 			question=question,
 		).count()
 
-		options_data = self._get_option_statistics(
-			survey, question, total_answers
-		)
+		options_data = self._get_option_statistics(survey, question, total_answers)
 
 		return {
 			"id": str(question.id),
@@ -586,12 +616,14 @@ class SurveyResponseListView(APIView):
 
 			percentage = (count / total_answers * 100) if total_answers > 0 else 0
 
-			options_data.append({
-				"id": str(option.id),
-				"option_text": option.option_text,
-				"count": count,
-				"percentage": round(percentage, 2),
-			})
+			options_data.append(
+				{
+					"id": str(option.id),
+					"option_text": option.option_text,
+					"count": count,
+					"percentage": round(percentage, 2),
+				}
+			)
 
 		return options_data
 
@@ -619,9 +651,7 @@ class SurveyResponseDetailView(APIView):
 		question_id = request.query_params.get("question_id")
 
 		if question_id:
-			return self._get_question_responses_for_table(
-				survey, question_id, request
-			)
+			return self._get_question_responses_for_table(survey, question_id, request)
 		else:
 			return self._get_all_responses(survey)
 
@@ -637,9 +667,14 @@ class SurveyResponseDetailView(APIView):
 			)
 
 		# Get only responses that have answered this specific question
-		responses = SurveyResponse.objects.filter(
-			survey=survey, is_complete=True, answers__question=question
-		).select_related("respondent").prefetch_related("answers__selections").distinct()
+		responses = (
+			SurveyResponse.objects.filter(
+				survey=survey, is_complete=True, answers__question=question
+			)
+			.select_related("respondent")
+			.prefetch_related("answers__selections")
+			.distinct()
+		)
 
 		# Build table rows
 		table_rows = []
@@ -663,40 +698,53 @@ class SurveyResponseDetailView(APIView):
 			selected_options = ""
 
 			if answer:
-				options = [sel.selected_option.option_text for sel in answer.selections.all()]
+				options = [
+					sel.selected_option.option_text for sel in answer.selections.all()
+				]
 				selected_options = ", ".join(options)
 
-			table_rows.append({
-				"id": str(response.id),
-				"sn": sn,
-				"email": email,
-				"respondent_name": respondent_name,
-				"selected_options": selected_options,
-				"submitted_at": response.completed_at.isoformat() if response.completed_at else None,
-			})
+			table_rows.append(
+				{
+					"id": str(response.id),
+					"sn": sn,
+					"email": email,
+					"respondent_name": respondent_name,
+					"selected_options": selected_options,
+					"submitted_at": (
+						response.completed_at.isoformat()
+						if response.completed_at
+						else None
+					),
+				}
+			)
 
 			sn += 1
 
-		return Response({
-			"question_id": str(question.id),
-			"question_text": question.question_text,
-			"question_type": question.question_type,
-			"total_responses": len(table_rows),
-			"responses": table_rows,
-		})
+		return Response(
+			{
+				"question_id": str(question.id),
+				"question_text": question.question_text,
+				"question_type": question.question_type,
+				"total_responses": len(table_rows),
+				"responses": table_rows,
+			}
+		)
 
 	def _get_all_responses(self, survey):
 		"""Helper: Get all responses with all answers (original format)"""
-		responses = SurveyResponse.objects.filter(
-			survey=survey, is_complete=True
-		).select_related("respondent").prefetch_related("answers__selections")
+		responses = (
+			SurveyResponse.objects.filter(survey=survey, is_complete=True)
+			.select_related("respondent")
+			.prefetch_related("answers__selections")
+		)
 
 		data = []
 
 		for response in responses:
 			# Get email
 			email = (
-				response.respondent.email if response.respondent
+				response.respondent.email
+				if response.respondent
 				else response.respondent_email or "Anonymous"
 			)
 
@@ -711,18 +759,22 @@ class SurveyResponseDetailView(APIView):
 					for sel in answer.selections.all()
 				]
 
-				answers_data.append({
-					"question_id": str(answer.question.id),
-					"question_text": answer.question.question_text,
-					"selected_options": selected_options,
-				})
+				answers_data.append(
+					{
+						"question_id": str(answer.question.id),
+						"question_text": answer.question.question_text,
+						"selected_options": selected_options,
+					}
+				)
 
-			data.append({
-				"response_id": str(response.id),
-				"email": email,
-				"submitted_at": response.completed_at,
-				"answers": answers_data,
-			})
+			data.append(
+				{
+					"response_id": str(response.id),
+					"email": email,
+					"submitted_at": response.completed_at,
+					"answers": answers_data,
+				}
+			)
 
 		return Response(data)
 
@@ -784,4 +836,3 @@ class SurveyResponseExportView(APIView):
 		if raw is None:
 			return default
 		return str(raw).lower() in ("1", "true", "yes", "on")
-

@@ -48,73 +48,77 @@ class QuestionOptionSerializer(serializers.ModelSerializer):
 # ============================================
 # serializers.py
 class QuestionSerializer(serializers.ModelSerializer):
-    """
-    Serializer for questions
-    - Includes all options for the question
-    - Handles nested option updates
-    """
-    options = QuestionOptionSerializer(many=True)
+	"""
+	Serializer for questions
+	- Includes all options for the question
+	- Handles nested option updates
+	"""
 
-    class Meta:
-        model = Question
-        fields = [
-            "id",
-            "question_text",
-            "question_type",
-            "order",
-            "is_required",
-            "options",
-            "created_at",
-        ]
-        read_only_fields = ["id", "created_at"]
+	options = QuestionOptionSerializer(many=True)
 
-    def update(self, instance, validated_data):
-        """
-        Custom update to handle nested options
-        Steps:
-        1. Update question fields
-        2. Handle options (create/update/delete)
-        
-        IMPORTANT: Never delete options that have responses!
-        This prevents cascading deletion of survey response data.
-        """
-        from .models import AnswerSelection
-        
-        # Step 1: Update question fields
-        options_data = validated_data.pop('options', [])
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-        instance.save()
+	class Meta:
+		model = Question
+		fields = [
+			"id",
+			"question_text",
+			"question_type",
+			"order",
+			"is_required",
+			"options",
+			"created_at",
+		]
+		read_only_fields = ["id", "created_at"]
 
-        # Step 2: Get existing option IDs
-        existing_option_ids = [opt.id for opt in instance.options.all()]
-        incoming_option_ids = [opt.get('id') for opt in options_data if opt.get('id')]
+	def update(self, instance, validated_data):
+		"""
+		Custom update to handle nested options
+		Steps:
+		1. Update question fields
+		2. Handle options (create/update/delete)
 
-        # Step 3: Delete options not in the update (BUT ONLY if they have no responses)
-        for option in instance.options.all():
-            if option.id not in incoming_option_ids:
-                # Check if this option has any responses
-                has_responses = AnswerSelection.objects.filter(selected_option=option).exists()
-                
-                if not has_responses:
-                    # Safe to delete - no responses exist for this option
-                    option.delete()
-                # else: Keep the option to preserve response data integrity
+		IMPORTANT: Never delete options that have responses!
+		This prevents cascading deletion of survey response data.
+		"""
+		from .models import AnswerSelection
 
-        # Step 4: Update existing and create new options
-        for option_data in options_data:
-            option_id = option_data.get('id')
-            if option_id and option_id in existing_option_ids:
-                # Update existing option
-                option = QuestionOption.objects.get(id=option_id, question=instance)
-                for attr, value in option_data.items():
-                    setattr(option, attr, value)
-                option.save()
-            else:
-                # Create new option
-                QuestionOption.objects.create(question=instance, **option_data)
+		# Step 1: Update question fields
+		options_data = validated_data.pop("options", [])
+		for attr, value in validated_data.items():
+			setattr(instance, attr, value)
+		instance.save()
 
-        return instance
+		# Step 2: Get existing option IDs
+		existing_option_ids = [opt.id for opt in instance.options.all()]
+		incoming_option_ids = [opt.get("id") for opt in options_data if opt.get("id")]
+
+		# Step 3: Delete options not in the update (BUT ONLY if they have no responses)
+		for option in instance.options.all():
+			if option.id not in incoming_option_ids:
+				# Check if this option has any responses
+				has_responses = AnswerSelection.objects.filter(
+					selected_option=option
+				).exists()
+
+				if not has_responses:
+					# Safe to delete - no responses exist for this option
+					option.delete()
+				# else: Keep the option to preserve response data integrity
+
+		# Step 4: Update existing and create new options
+		for option_data in options_data:
+			option_id = option_data.get("id")
+			if option_id and option_id in existing_option_ids:
+				# Update existing option
+				option = QuestionOption.objects.get(id=option_id, question=instance)
+				for attr, value in option_data.items():
+					setattr(option, attr, value)
+				option.save()
+			else:
+				# Create new option
+				QuestionOption.objects.create(question=instance, **option_data)
+
+		return instance
+
 
 # ============================================
 # SERIALIZER 3: Question Create (Nested)
@@ -122,21 +126,21 @@ class QuestionSerializer(serializers.ModelSerializer):
 class QuestionCreateSerializer(serializers.ModelSerializer):
 	"""
 	Serializer for creating a question WITH its options in one go
-	
+
 	This is special because you can create a question and its options
 	in a single API request instead of making multiple requests.
-	
+
 	Example request:
 	{
-		"question_text": "What's your age?",
-		"question_type": "single_choice",
-		"order": 1,
-		"is_required": true,
-		"options": [
-			{"option_text": "18-25", "order": 0},
-			{"option_text": "26-35", "order": 1},
-			{"option_text": "36-45", "order": 2}
-		]
+			"question_text": "What's your age?",
+			"question_type": "single_choice",
+			"order": 1,
+			"is_required": true,
+			"options": [
+					{"option_text": "18-25", "order": 0},
+					{"option_text": "26-35", "order": 1},
+					{"option_text": "36-45", "order": 2}
+			]
 	}
 	"""
 
@@ -144,28 +148,22 @@ class QuestionCreateSerializer(serializers.ModelSerializer):
 
 	class Meta:
 		model = Question
-		fields = [
-			"question_text",
-			"question_type",
-			"order",
-			"is_required",
-			"options"
-		]
+		fields = ["question_text", "question_type", "order", "is_required", "options"]
 
 	def create(self, validated_data):
 		"""
 		Create a question and all its options
-		
+
 		Why custom create? Because we have nested data (options inside question)
 		and the default create() doesn't handle that automatically.
-		
+
 		Process:
 		1. Extract options from the data
 		2. Create the question first
 		3. Create each option and link it to the question
 		4. Return the complete question
 		"""
-		
+
 		# STEP 1: Get the options list and remove it from the data
 		# (We can't pass it directly to Question.objects.create)
 		options_data = validated_data.pop("options", [])
@@ -235,6 +233,10 @@ class SurveyDetailSerializer(serializers.ModelSerializer):
 
 	questions = QuestionSerializer(many=True, read_only=True)
 	owner_username = serializers.CharField(source="owner.username", read_only=True)
+	has_responses = serializers.SerializerMethodField()
+
+	def get_has_responses(self, obj):
+		return obj.responses.filter(is_complete=True).exists()
 
 	class Meta:
 		model = Survey
@@ -246,14 +248,21 @@ class SurveyDetailSerializer(serializers.ModelSerializer):
 			"display_mode",
 			"questions_per_page",
 			"status",
-			"allow_multiple_responses",
 			"show_progress_bar",
 			"owner_username",
 			"questions",
+			"has_responses",
 			"created_at",
 			"updated_at",
 		]
-		read_only_fields = ["id", "owner_username", "created_at", "updated_at"]
+		read_only_fields = [
+			"id",
+			"owner_username",
+			"status",
+			"has_responses",
+			"created_at",
+			"updated_at",
+		]
 
 
 # ============================================
@@ -273,7 +282,6 @@ class SurveyCreateSerializer(serializers.ModelSerializer):
 			"access_type",
 			"display_mode",
 			"questions_per_page",
-			"allow_multiple_responses",
 			"show_progress_bar",
 		]
 		read_only_fields = ["id"]
@@ -387,16 +395,16 @@ class SubmitSurveyResponseSerializer(serializers.Serializer):
 
 	Expected format:
 	{
-		"answers": [
-			{
-				"question_id": "uuid-here",
-				"selected_options": ["option-uuid-1", "option-uuid-2"]
-			},
-			{
-				"question_id": "uuid-here",
-				"selected_options": ["option-uuid-1"]
-			}
-		]
+			"answers": [
+					{
+							"question_id": "uuid-here",
+							"selected_options": ["option-uuid-1", "option-uuid-2"]
+					},
+					{
+							"question_id": "uuid-here",
+							"selected_options": ["option-uuid-1"]
+					}
+			]
 	}
 	"""
 
@@ -429,6 +437,7 @@ class AggregatedOptionSerializer(serializers.Serializer):
 	Serializer for option statistics
 	Shows count and percentage of responses for each option
 	"""
+
 	id = serializers.UUIDField()
 	option_text = serializers.CharField()
 	count = serializers.IntegerField()
@@ -443,6 +452,7 @@ class AggregatedQuestionSerializer(serializers.Serializer):
 	Serializer for question statistics
 	Shows question with aggregated options data
 	"""
+
 	id = serializers.UUIDField()
 	question_text = serializers.CharField()
 	question_type = serializers.CharField()
@@ -459,6 +469,7 @@ class AggregatedSurveyResponseSerializer(serializers.Serializer):
 	Shows statistics for all responses to a survey
 	Perfect for charts and visualizations
 	"""
+
 	survey_id = serializers.UUIDField()
 	survey_title = serializers.CharField()
 	total_responses = serializers.IntegerField()

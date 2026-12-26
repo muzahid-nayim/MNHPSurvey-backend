@@ -41,7 +41,7 @@ class Survey(models.Model):
 	- Access control (who can respond)
 	- Display mode (how questions appear to respondents)
 	- Status (draft/active/closed)
-	- Settings (multiple responses allowed? show progress bar?)
+	- Settings (show progress bar?)
 	
 	Related to:
 	- User: Who created this survey (the owner)
@@ -107,9 +107,6 @@ class Survey(models.Model):
 
 	# Settings
 	status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="draft")
-	allow_multiple_responses = models.BooleanField(
-		default=False
-	)  # Can same user submit multiple times?
 	show_progress_bar = models.BooleanField(default=True)
 
 	# Timestamps
@@ -273,6 +270,16 @@ class SurveyResponse(models.Model):
 	class Meta:
 		db_table = "survey_responses"
 		ordering = ["-started_at"]
+		constraints = [
+			models.UniqueConstraint(
+				fields=["survey", "respondent"],
+				condition=models.Q(
+					is_complete=True,
+					respondent__isnull=False,
+				),
+				name="unique_completed_response_per_user",
+			),
+		]
 
 	def __str__(self):
 		respondent_info = (

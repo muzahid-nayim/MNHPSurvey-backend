@@ -10,6 +10,17 @@ We follow [Semantic Versioning](https://semver.org/):
 - **MINOR** version `0.Y.0`: Increment for backward-compatible additions (new features, enhancements).
 - **PATCH** version `0.0.Z`: Increment for backward-compatible bug fixes and documentation tweaks.
 
+## [0.7.0] - 2026-12-26
+### Added
+- Added `has_responses` field to the survey detail API.
+- Added protection against modifying questions and options after completed responses are submitted.
+
+### Changed
+- Survey status is now read-only through the survey detail serializer; status changes use the dedicated status endpoint.
+- Closed surveys must be reopened before modifying questions or options.
+
+### Removed
+- Removed the `allow_multiple_responses` feature and its associated model field.
 ---
 ## [0.6.0] - 2026-07-24
 ### Added
